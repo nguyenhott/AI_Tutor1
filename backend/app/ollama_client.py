@@ -39,6 +39,7 @@ class OllamaClient:
     def __init__(self) -> None:
         self.base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
         self.model = os.getenv("OLLAMA_MODEL", "qwen2.5:1.5b")
+        self.assessment_model = os.getenv("OLLAMA_ASSESSMENT_MODEL", self.model)
         self.embedding_model = os.getenv("OLLAMA_EMBED_MODEL", "nomic-embed-text")
         self.embedding_batch_size = int(os.getenv("OLLAMA_EMBED_BATCH_SIZE", "16"))
         self.num_predict = int(os.getenv("OLLAMA_NUM_PREDICT", "700"))
@@ -54,9 +55,16 @@ class OllamaClient:
         except httpx.HTTPError as exc:
             raise OllamaError(f"Cannot connect to Ollama at {self.base_url}") from exc
 
-    def _payload(self, messages: list[dict], stream: bool, temperature: float) -> dict:
-        return {
-            "model": self.model,
+    def _payload(
+        self,
+        messages: list[dict],
+        stream: bool,
+        temperature: float,
+        model: str | None = None,
+    ) -> dict:
+        selected_model = model or self.model
+        payload = {
+            "model": selected_model,
             "stream": stream,
             "keep_alive": "10m",
             "messages": messages,
@@ -66,13 +74,21 @@ class OllamaClient:
                 "num_ctx": self.num_ctx,
             },
         }
+        if selected_model.lower().startswith("qwen3"):
+            payload["think"] = False
+        return payload
 
-    async def chat(self, messages: list[dict], temperature: float = 0.2) -> str:
+    async def _chat_with_model(
+        self,
+        messages: list[dict],
+        temperature: float,
+        model: str,
+    ) -> str:
         try:
             async with httpx.AsyncClient(timeout=self.chat_timeout) as client:
                 response = await client.post(
                     f"{self.base_url}/api/chat",
-                    json=self._payload(messages, stream=False, temperature=temperature),
+                    json=self._payload(messages, stream=False, temperature=temperature, model=model),
                 )
                 response.raise_for_status()
                 data = response.json()
@@ -85,6 +101,12 @@ class OllamaClient:
             return clean_model_output(data["message"]["content"])
         except KeyError as exc:
             raise OllamaError("Unexpected Ollama response shape") from exc
+
+    async def chat(self, messages: list[dict], temperature: float = 0.2) -> str:
+        return await self._chat_with_model(messages, temperature, self.model)
+
+    async def assessment_chat(self, messages: list[dict], temperature: float = 0.1) -> str:
+        return await self._chat_with_model(messages, temperature, self.assessment_model)
 
     async def _embed_batch(self, client: httpx.AsyncClient, texts: list[str]) -> list[list[float]]:
         response = await client.post(

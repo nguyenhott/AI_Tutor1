@@ -6,8 +6,9 @@ from typing import Awaitable, Callable
 
 from pydantic import BaseModel
 
-from app.document_indexer import INDEX_PATH, list_documents, load_index
-from app.vector_store import query_chunks, status as chroma_status
+from app.document_indexer import load_index
+from app.material_metadata import effective_course
+from app.vector_store import query_chunks
 
 Embedder = Callable[[list[str]], Awaitable[list[list[float]]]]
 
@@ -132,13 +133,17 @@ async def retrieve_sources(
     if document_id:
         chunks = [chunk for chunk in chunks if chunk.get("documentId") == document_id]
     elif course:
-        chunks = [chunk for chunk in chunks if chunk.get("course") == course]
+        chunks = [
+            chunk for chunk in chunks
+            if effective_course(chunk.get("title"), chunk.get("course")) == course
+        ]
     if not chunks:
-        return FALLBACK_SOURCES
+        # Never leak demo Calculus sources into a selected course or document.
+        return [] if document_id or course else FALLBACK_SOURCES
 
     query_terms = set(_tokenize(query_text))
     if not query_terms:
-        return FALLBACK_SOURCES
+        return [] if document_id or course else FALLBACK_SOURCES
 
     embedded_chunks = [chunk for chunk in chunks if chunk.get("embedding")]
     ranked: list[tuple[float, dict]] = []
@@ -158,7 +163,7 @@ async def retrieve_sources(
     ranked.sort(key=lambda item: item[0], reverse=True)
     selected = [(score, chunk) for score, chunk in ranked[:top_k] if score > 0]
     if not selected:
-        return FALLBACK_SOURCES
+        return [] if document_id or course else FALLBACK_SOURCES
 
     return [_as_source(f"S{index + 1}", chunk, score) for index, (score, chunk) in enumerate(selected)]
 
@@ -186,19 +191,3 @@ def get_citations_from_answer(answer: str, sources: list[Source]) -> list[dict]:
     return citations
 
 
-def rag_status() -> dict:
-    index = load_index()
-    chunks = index.get("chunks", [])
-    embedded = [chunk for chunk in chunks if chunk.get("embedding")]
-    chroma = chroma_status()
-    chroma_vectors = chroma.get("vectors", 0)
-    return {
-        "indexPath": str(INDEX_PATH),
-        "indexedChunks": chroma_vectors or len(chunks),
-        "embeddedChunks": chroma_vectors or len(embedded),
-        "embeddingModel": index.get("embeddingModel"),
-        "retrievalMode": "chroma" if chroma_vectors else ("embedding-json" if embedded else "lexical-fallback"),
-        "usingFallbackSources": (chroma_vectors == 0 and len(chunks) == 0),
-        "vectorStore": chroma,
-        "documents": list_documents(),
-    }

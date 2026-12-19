@@ -19,11 +19,21 @@ let currentSessionId = null;
 let latestProgressReport = null;
 let latestStudyPlan = null;
 let currentUser = null;
+let learnerProfile = null;
 let googleSignInReady = false;
+let sessionToken = window.localStorage.getItem("tutorflowSession") || "";
+let calendarAnchorDate = null;
+let questionStartedAt = 0;
 
-async function fetchJson(path) {
-  const response = await fetch(`${API_BASE}${path}`);
-  const data = await response.json();
+async function apiFetch(path, options = {}) {
+  const headers = new Headers(options.headers || {});
+  if (sessionToken) headers.set("Authorization", `Bearer ${sessionToken}`);
+  return fetch(path.startsWith("http") ? path : `${API_BASE}${path}`, { ...options, headers });
+}
+
+async function fetchJson(path, options = {}) {
+  const response = await apiFetch(path, options);
+  const data = await readApiResponse(response);
   if (!response.ok) throw new Error(data.detail || `Backend returned ${response.status}`);
   return data;
 }
@@ -133,21 +143,30 @@ function decodeGoogleCredential(credential) {
   return JSON.parse(json);
 }
 
-function completeGoogleLogin(profile) {
+async function completeGoogleLogin(profile, token = "") {
+  if (token) {
+    sessionToken = token;
+    window.localStorage.setItem("tutorflowSession", token);
+  }
   currentUser = {
+    id: profile?.id || profile?.sub || "",
     name: profile?.name || profile?.email || "Student",
     email: profile?.email || ""
   };
   document.body.classList.add("is-authenticated");
+  titles.dashboard = `Good to see you, ${currentUser.name.split(" ")[0]}`;
+  setText("#sidebar-user-name", currentUser.name);
+  setText("#sidebar-user-email", currentUser.email || "Personal workspace");
   const userChip = document.querySelector("#user-chip");
   if (userChip) {
     userChip.textContent = currentUser.name;
     userChip.title = currentUser.email || currentUser.name;
     userChip.classList.remove("hidden");
   }
+  document.querySelector("#logout")?.classList.remove("hidden");
   notify(`Signed in as ${currentUser.name}`);
   showView("course-start");
-  refreshDashboard();
+  await Promise.allSettled([loadLearnerProfile(), bootstrapWorkspace()]);
 }
 
 function revealDemoLogin(message = "Teacher demo login is available for this cloud session.") {
@@ -157,17 +176,39 @@ function revealDemoLogin(message = "Teacher demo login is available for this clo
   if (status) status.textContent = message;
 }
 
-function completeDemoLogin() {
-  completeGoogleLogin({ name: "Teacher demo", email: "cloud-demo@tutorflow.local" });
+async function completeDemoLogin() {
+  const response = await apiFetch("/api/auth/demo", { method: "POST" });
+  const data = await readApiResponse(response);
+  if (!response.ok) throw new Error(data.detail || `Backend returned ${response.status}`);
+  await completeGoogleLogin(data.user, data.sessionToken);
 }
 
-function handleGoogleCredential(response) {
+async function handleGoogleCredential(response) {
   try {
-    const profile = decodeGoogleCredential(response?.credential);
-    completeGoogleLogin(profile);
+    const verified = await apiFetch("/api/auth/google/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ credential: response?.credential || "" })
+    });
+    const data = await readApiResponse(verified);
+    if (!verified.ok) throw new Error(data.detail || `Backend returned ${verified.status}`);
+    await completeGoogleLogin(data.user, data.sessionToken);
   } catch (error) {
     const status = document.querySelector("#login-status");
     if (status) status.textContent = `Google Sign-In failed: ${error.message}`;
+  }
+}
+
+async function restoreSession() {
+  if (!sessionToken) return false;
+  try {
+    const data = await fetchJson("/api/auth/me");
+    await completeGoogleLogin(data.user);
+    return true;
+  } catch (error) {
+    sessionToken = "";
+    window.localStorage.removeItem("tutorflowSession");
+    return false;
   }
 }
 
@@ -235,6 +276,28 @@ async function setupGoogleSignInButton() {
   }
 }
 
+async function loadLearnerProfile() {
+  if (!sessionToken) return null;
+  try {
+    const data = await fetchJson("/api/learner/profile");
+    learnerProfile = data.profile || null;
+    if (!learnerProfile) return null;
+    const goal = document.querySelector("#learner-goal");
+    const style = document.querySelector("#explanation-style");
+    const minutes = document.querySelector("#daily-minutes");
+    const days = document.querySelector("#study-days");
+    if (goal) goal.value = learnerProfile.goal || "";
+    if (style) style.value = learnerProfile.explanation_style || "step_by_step";
+    if (minutes) minutes.value = learnerProfile.daily_minutes || 45;
+    if (days) days.value = learnerProfile.study_days || "weekdays";
+    return learnerProfile;
+  } catch (error) {
+    const status = document.querySelector("#learner-profile-status");
+    if (status) status.textContent = `Profile unavailable: ${error.message}`;
+    return null;
+  }
+}
+
 function inferCourseFromDocument(doc) {
   const title = `${doc?.title || ""}`.toLowerCase();
   if (title.includes("circuit")) return "Electric Circuits";
@@ -253,7 +316,7 @@ function inferTopicFromDocument(doc) {
 
 async function refreshModelLabel() {
   try {
-    const response = await fetch(`${API_BASE}/api/model/health`);
+    const response = await apiFetch("/api/model/health");
     if (!response.ok) return;
     const data = await response.json();
     currentModelLabel = data.model || currentModelLabel;
@@ -359,7 +422,11 @@ function renderProgressAlert(report) {
 function renderCourseProgressFromReport(report) {
   const box = document.querySelector("#course-progress");
   const topics = report?.topics || [];
-  if (!box || !topics.length) return false;
+  if (!box) return false;
+  if (!topics.length) {
+    box.innerHTML = `<div class="source-card"><strong>No mastery evidence yet</strong><small>Complete a practice question to create your first topic profile.</small></div>`;
+    return false;
+  }
 
   const byCourse = new Map();
   topics.forEach((topic) => {
@@ -446,7 +513,10 @@ function renderActivityList(attempts, sessions, documents, deadlines = []) {
     .sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0))
     .slice(0, 4);
 
-  if (!items.length) return;
+  if (!items.length) {
+    box.innerHTML = `<div class="task"><span class="date">NOW<br><small></small></span><div><strong>No activity yet</strong><small>Your chats, quizzes, and deadlines will appear here.</small></div></div>`;
+    return;
+  }
 
   box.innerHTML = items.map((item) => `
     <div class="task">
@@ -514,7 +584,15 @@ function renderStudyPlan(plan) {
   const grid = document.querySelector("#study-plan-grid");
   const summary = document.querySelector("#study-plan-summary");
   const rationale = document.querySelector("#study-plan-rationale");
-  if (!grid || !plan?.items?.length) return;
+  if (!grid) return;
+
+  if (!plan?.items?.length) {
+    grid.innerHTML = `<div class="empty-state"><strong>No personalized sessions yet</strong><small>Complete a quiz or add a deadline to generate a study plan.</small></div>`;
+    if (summary) summary.textContent = "Your plan will use mastery, review dates, availability, and calendar deadlines.";
+    if (rationale) rationale.textContent = "No learning evidence is available yet.";
+    renderMiniCalendar(calendarAnchorDate || new Date());
+    return;
+  }
 
   if (summary) {
     summary.textContent = `Generated from weak topics, ${plan.deadlines?.length || 0} calendar/deadline items, and ${Math.round((plan.availableMinutes || 0) / 60)} available study hours.`;
@@ -524,7 +602,8 @@ function renderStudyPlan(plan) {
   }
 
   const firstItemDate = plan.items.find((item) => item.date)?.date;
-  const anchorDate = getValidDate(firstItemDate, new Date());
+  if (!calendarAnchorDate) calendarAnchorDate = getValidDate(firstItemDate, new Date());
+  const anchorDate = getValidDate(calendarAnchorDate, firstItemDate || new Date());
   const weekStart = startOfWeek(anchorDate);
   const weekDates = Array.from({ length: 7 }, (_, index) => addDays(weekStart, index));
   const weekDays = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
@@ -535,6 +614,7 @@ function renderStudyPlan(plan) {
   plan.items.slice(0, 14).forEach((item, index) => {
     const itemDate = item.date ? getValidDate(item.date, addDays(weekStart, index % 7)) : null;
     let dayIndex = itemDate ? weekDates.findIndex((date) => sameDate(date, itemDate)) : -1;
+    if (itemDate && dayIndex < 0) return;
     if (dayIndex < 0 && item.day) dayIndex = weekDays.indexOf(String(item.day).slice(0, 3).toUpperCase());
     if (dayIndex < 0) dayIndex = index % 7;
     const slot = 8 + (dayBuckets[dayIndex].length * 1.35);
@@ -589,8 +669,9 @@ function renderCalendarEvents(events = []) {
   const box = document.querySelector("#calendar-events");
   if (!box) return;
 
-  const personalEvents = events.filter((event) => event.source === "Personal calendar");
-  const shownEvents = (personalEvents.length ? personalEvents : events).slice(0, 6);
+  const shownEvents = [...events]
+    .sort((left, right) => String(left.dueDate || "").localeCompare(String(right.dueDate || "")))
+    .slice(0, 8);
   if (!shownEvents.length) {
     box.innerHTML = `<div class="source-card"><strong>No personal calendar yet</strong><small>Add an exam or assignment to personalize the plan.</small></div>`;
     return;
@@ -601,8 +682,40 @@ function renderCalendarEvents(events = []) {
       <strong>${escapeHtml(event.title)}</strong>
       <small>${escapeHtml(event.course)} - ${escapeHtml(event.topic)} - ${escapeHtml(event.type)} due ${escapeHtml(event.dueDate)}</small>
       <small>${escapeHtml(event.source)}</small>
+      <div class="calendar-event-actions"><button type="button" data-calendar-event-id="${escapeHtml(event.id)}">Delete</button></div>
     </div>
   `).join("");
+  box.querySelectorAll("[data-calendar-event-id]").forEach((button) => {
+    button.addEventListener("click", () => removeCalendarEvent(button.dataset.calendarEventId));
+  });
+}
+
+async function removeCalendarEvent(eventId) {
+  if (!eventId || !confirm("Delete this calendar event?")) return;
+  try {
+    const response = await apiFetch(`/api/calendar/events/${encodeURIComponent(eventId)}`, { method: "DELETE" });
+    const data = await readApiResponse(response);
+    if (!response.ok) throw new Error(data.detail || `Backend returned ${response.status}`);
+    await refreshDashboard();
+    notify("Calendar event deleted");
+  } catch (error) {
+    notify(`Delete failed: ${error.message}`);
+  }
+}
+
+async function refreshCalendarStatus() {
+  if (!sessionToken) return;
+  const status = document.querySelector("#google-calendar-status");
+  try {
+    const info = await fetchJson("/api/google/calendar/status");
+    if (status) status.textContent = info.message;
+    const disconnect = document.querySelector("#disconnect-google-calendar");
+    if (disconnect) disconnect.classList.toggle("hidden", !info.connected);
+    const googleToggle = document.querySelector("#calendar-google");
+    if (googleToggle) googleToggle.disabled = !info.connected;
+  } catch (error) {
+    if (status) status.textContent = `Google Calendar unavailable: ${error.message}`;
+  }
 }
 
 async function refreshDashboard() {
@@ -648,6 +761,15 @@ async function refreshDashboard() {
     setText("#stat-topics", `${progressData.summary.topicsMastered} / ${progressData.summary.topicsTracked}`);
     setText("#stat-topics-note", `${Math.max(0, progressData.summary.topicsTracked - progressData.summary.topicsMastered)} in progress`);
     renderCourseProgressFromReport(progressData);
+    const currentTopicProgress = progressData.topics?.find((topic) => (
+      topic.course === currentPracticeCourse && topic.topic === currentPracticeTopic
+    ));
+    if (currentTopicProgress) {
+      currentMastery = Number(currentTopicProgress.mastery || 0);
+      setText("#confidence", `${currentMastery}%`);
+      const confidenceBar = document.querySelector("#confidence-bar");
+      if (confidenceBar) confidenceBar.style.width = `${currentMastery}%`;
+    }
   }
 
   if (!progressData?.summary && attempts.length) {
@@ -668,14 +790,16 @@ async function refreshDashboard() {
   }
 
   renderActivityList(attempts, sessions, documents, progressData?.deadlines || planData?.deadlines || []);
+  refreshCalendarStatus();
 }
 function formatDocument(doc) {
   const pages = doc.pageCount ? `${doc.pageCount} pages` : "No pages";
   const embedded = `${doc.embeddedChunks || 0}/${doc.chunks || 0} embedded`;
+  const courseLabel = doc.course ? escapeHtml(doc.course) : "Unassigned material";
   return `
     <div class="source-card document-card">
       <strong>${escapeHtml(doc.title)}</strong>
-      <small>${pages} - ${embedded}</small>
+      <small>${pages} - ${embedded} - ${courseLabel}</small>
       <div class="document-actions">
         <button class="practice-document" data-document-id="${escapeHtml(doc.documentId)}">Practice</button>
         <button class="delete-document" data-document-id="${escapeHtml(doc.documentId)}" data-title="${escapeHtml(doc.title)}">Delete</button>
@@ -688,7 +812,7 @@ async function deleteDocument(documentId, title) {
   if (!confirm(`Delete "${title}" from the knowledge base?`)) return;
 
   try {
-    const response = await fetch(`${API_BASE}/api/documents/${encodeURIComponent(documentId)}`, {
+    const response = await apiFetch(`/api/documents/${encodeURIComponent(documentId)}`, {
       method: "DELETE"
     });
     const data = await response.json();
@@ -707,7 +831,16 @@ function populatePracticeDocuments(documents) {
   const select = document.querySelector("#practice-document");
   if (!select) return;
 
-  const selected = currentPracticeDocumentId;
+  let selected = currentPracticeDocumentId;
+  if (!selected) {
+    const matchingLegacyDocument = availableDocuments.find((doc) => (
+      !doc.course && inferCourseFromDocument(doc) === currentPracticeCourse
+    ));
+    if (matchingLegacyDocument) {
+      selected = matchingLegacyDocument.documentId;
+      currentPracticeDocumentId = selected;
+    }
+  }
   select.innerHTML = `
     <option value="">All uploaded materials</option>
     ${availableDocuments.map((doc) => `
@@ -742,7 +875,7 @@ async function refreshRagStatus() {
   if (!statusCard || !documentsBox) return;
 
   try {
-    const response = await fetch(`${API_BASE}/api/documents${courseQuery()}`);
+    const response = await apiFetch(`/api/documents${courseQuery()}`);
     if (!response.ok) throw new Error(`Backend returned ${response.status}`);
     const data = await response.json();
     const rag = data.rag || {};
@@ -763,6 +896,7 @@ async function refreshRagStatus() {
 }
 
 async function bootstrapWorkspace() {
+  if (!sessionToken) return;
   await loadCourses();
   await refreshRagStatus();
   await loadChatSessions();
@@ -775,9 +909,10 @@ async function bootstrapWorkspace() {
   } else if (params.get("googleCalendar") === "error") {
     notify("Google Calendar connection failed");
   }
+  if (params.has("googleCalendar")) {
+    window.history.replaceState({}, "", window.location.pathname);
+  }
 }
-
-bootstrapWorkspace();
 
 function updateLearningContext({ course, topic, prompt, sessionId, documentId } = {}) {
   if (course) {
@@ -857,14 +992,64 @@ function showView(id) {
 
 showView("login");
 navItems.forEach((item) => item.addEventListener("click", () => showView(item.dataset.view)));
-setupGoogleSignInButton();
+async function initializeAuth() {
+  const restored = await restoreSession();
+  if (!restored) await setupGoogleSignInButton();
+}
+initializeAuth();
 document.querySelector("#google-login")?.addEventListener("click", async () => {
   const status = document.querySelector("#login-status");
   if (status) status.textContent = "Loading Google Sign-In button...";
   const ready = await setupGoogleSignInButton();
   if (!ready) notify("Google Sign-In config required");
 });
-document.querySelector("#demo-login")?.addEventListener("click", completeDemoLogin);
+document.querySelector("#demo-login")?.addEventListener("click", async () => {
+  try {
+    await completeDemoLogin();
+  } catch (error) {
+    const status = document.querySelector("#login-status");
+    if (status) status.textContent = `Demo login failed: ${error.message}`;
+  }
+});
+document.querySelector("#logout")?.addEventListener("click", async () => {
+  try {
+    await apiFetch("/api/auth/logout", { method: "POST" });
+  } finally {
+    sessionToken = "";
+    currentUser = null;
+    window.localStorage.removeItem("tutorflowSession");
+    document.body.classList.remove("is-authenticated");
+    document.querySelector("#user-chip")?.classList.add("hidden");
+    document.querySelector("#logout")?.classList.add("hidden");
+    showView("login");
+    setupGoogleSignInButton();
+  }
+});
+document.querySelector("#learner-profile-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const status = document.querySelector("#learner-profile-status");
+  const payload = {
+    goal: document.querySelector("#learner-goal")?.value.trim() || "",
+    explanationStyle: document.querySelector("#explanation-style")?.value || "step_by_step",
+    preferredLanguage: "vi",
+    dailyMinutes: Number(document.querySelector("#daily-minutes")?.value || 45),
+    studyDays: document.querySelector("#study-days")?.value || "weekdays"
+  };
+  if (status) status.textContent = "Saving personalized learning settings...";
+  try {
+    const data = await fetchJson("/api/learner/profile", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    learnerProfile = data.profile;
+    if (status) status.textContent = "Profile saved. Tutor, quiz, and study plan have been updated.";
+    await refreshDashboard();
+    notify("Learning profile updated");
+  } catch (error) {
+    if (status) status.textContent = `Profile save failed: ${error.message}`;
+  }
+});
 document.querySelector("#course-create-form")?.addEventListener("submit", async (event) => {
   event.preventDefault();
   const status = document.querySelector("#course-create-status");
@@ -878,7 +1063,7 @@ document.querySelector("#course-create-form")?.addEventListener("submit", async 
   if (!payload.name) return;
   if (status) status.textContent = "Creating course...";
   try {
-    const response = await fetch(`${API_BASE}/api/courses`, {
+    const response = await apiFetch("/api/courses", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
@@ -956,8 +1141,12 @@ if (calendarForm) {
       title: document.querySelector("#calendar-title")?.value || "Study event",
       type: document.querySelector("#calendar-type")?.value || "assignment",
       dueDate: document.querySelector("#calendar-date")?.value || "",
-      source: "Personal calendar"
+      source: "Personal calendar",
+      startAt: document.querySelector("#calendar-start")?.value || null,
+      endAt: document.querySelector("#calendar-end")?.value || null,
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Bangkok"
     };
+    const addToGoogle = Boolean(document.querySelector("#calendar-google")?.checked);
 
     if (!payload.dueDate) {
       notify("Choose a due date first");
@@ -966,7 +1155,7 @@ if (calendarForm) {
 
     if (status) status.textContent = "Saving calendar event...";
     try {
-      const response = await fetch(`${API_BASE}/api/calendar/events`, {
+      const response = await apiFetch(addToGoogle ? "/api/google/calendar/events" : "/api/calendar/events", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload)
@@ -974,8 +1163,12 @@ if (calendarForm) {
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || `Backend returned ${response.status}`);
 
-      if (status) status.textContent = "Calendar saved. Alerts and study plan updated.";
+      if (status) status.textContent = addToGoogle
+        ? "Saved to Google Calendar. Study plan updated."
+        : "Personal calendar saved. Study plan updated.";
       document.querySelector("#calendar-title").value = "";
+      document.querySelector("#calendar-start").value = "";
+      document.querySelector("#calendar-end").value = "";
       await refreshDashboard();
       notify("Personal calendar updated");
     } catch (error) {
@@ -988,19 +1181,19 @@ document.querySelector("#connect-google-calendar")?.addEventListener("click", as
   const status = document.querySelector("#google-calendar-status");
   try {
     const info = await fetchJson("/api/google/calendar/status");
-    const auth = await fetchJson("/api/auth/google/login");
     if (info.connected) {
       if (status) status.textContent = "Google Calendar is already connected. Use Sync Google Calendar.";
       return;
     }
-    if (info.calendarConfigured && auth.configured && auth.authUrl) {
-      window.location.href = auth.authUrl;
+    if (info.calendarConfigured) {
+      const connection = await fetchJson("/api/google/calendar/connect", { method: "POST" });
+      window.location.href = connection.authUrl;
       return;
     }
     if (status) {
       const originHint = info.javascriptOrigin ? ` Origin: ${info.javascriptOrigin}.` : "";
       const redirectHint = info.redirectUri ? ` Redirect URI: ${info.redirectUri}.` : "";
-      status.textContent = `${info.message || auth.message || "Google Calendar OAuth credentials are not configured."}${originHint}${redirectHint}`;
+      status.textContent = `${info.message || "Google Calendar OAuth credentials are not configured."}${originHint}${redirectHint}`;
     }
     notify("Google Calendar needs OAuth credentials");
   } catch (error) {
@@ -1012,18 +1205,42 @@ document.querySelector("#sync-google-calendar")?.addEventListener("click", async
   const status = document.querySelector("#google-calendar-status");
   if (status) status.textContent = "Syncing Google Calendar events...";
   try {
-    const response = await fetch(`${API_BASE}/api/google/calendar/sync?course=${encodeURIComponent(currentPracticeCourse)}`, {
+    const response = await apiFetch(`/api/google/calendar/sync?course=${encodeURIComponent(currentPracticeCourse)}`, {
       method: "POST"
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.detail || `Backend returned ${response.status}`);
-    if (status) status.textContent = `Imported ${data.imported || 0} Google Calendar events.`;
+    if (status) status.textContent = `Synchronized ${data.changed || 0} Google Calendar changes${data.incremental ? " incrementally" : ""}.`;
     await refreshDashboard();
     notify("Google Calendar synced");
   } catch (error) {
     if (status) status.textContent = `Sync failed: ${error.message}`;
     notify("Google Calendar sync failed");
   }
+});
+document.querySelector("#disconnect-google-calendar")?.addEventListener("click", async () => {
+  if (!confirm("Disconnect Google Calendar from this learner profile?")) return;
+  const status = document.querySelector("#google-calendar-status");
+  try {
+    await fetchJson("/api/google/calendar/disconnect", { method: "DELETE" });
+    if (status) status.textContent = "Google Calendar disconnected.";
+    await refreshCalendarStatus();
+    notify("Google Calendar disconnected");
+  } catch (error) {
+    if (status) status.textContent = `Disconnect failed: ${error.message}`;
+  }
+});
+document.querySelector("#calendar-today")?.addEventListener("click", () => {
+  calendarAnchorDate = new Date();
+  if (latestStudyPlan) renderStudyPlan(latestStudyPlan);
+});
+document.querySelector("#calendar-previous")?.addEventListener("click", () => {
+  calendarAnchorDate = addDays(calendarAnchorDate || new Date(), -7);
+  if (latestStudyPlan) renderStudyPlan(latestStudyPlan);
+});
+document.querySelector("#calendar-next")?.addEventListener("click", () => {
+  calendarAnchorDate = addDays(calendarAnchorDate || new Date(), 7);
+  if (latestStudyPlan) renderStudyPlan(latestStudyPlan);
 });
 document.querySelector("#topic-form").addEventListener("submit", (event) => {
   event.preventDefault();
@@ -1082,7 +1299,7 @@ async function askBackendTutor(input, onToken) {
   const timeoutId = setTimeout(() => controller.abort(), 90000);
 
   try {
-    const response = await fetch(`${API_BASE}/api/chat`, {
+    const response = await apiFetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: controller.signal,
@@ -1151,7 +1368,7 @@ async function loadChatSessions() {
   if (!box) return;
 
   try {
-    const response = await fetch(`${API_BASE}/api/chat/sessions${courseQuery()}`);
+    const response = await apiFetch(`/api/chat/sessions${courseQuery()}`);
     const data = await response.json();
     if (!response.ok) throw new Error(data.detail || `Backend returned ${response.status}`);
 
@@ -1174,7 +1391,7 @@ async function loadChatSessions() {
 
 async function loadChatSession(sessionId) {
   try {
-    const response = await fetch(`${API_BASE}/api/chat/sessions/${encodeURIComponent(sessionId)}/messages`);
+    const response = await apiFetch(`/api/chat/sessions/${encodeURIComponent(sessionId)}/messages`);
     const data = await response.json();
     if (!response.ok) throw new Error(data.detail || `Backend returned ${response.status}`);
 
@@ -1233,7 +1450,7 @@ document.querySelector("#chat-form").addEventListener("submit", async (event) =>
 const uploadForm = document.querySelector("#document-upload-form");
 async function waitForDocumentIndex(jobId, uploadStatus) {
   for (let attempt = 0; attempt < 240; attempt += 1) {
-    const response = await fetch(`${API_BASE}/api/documents/jobs/${encodeURIComponent(jobId)}`);
+    const response = await apiFetch(`/api/documents/jobs/${encodeURIComponent(jobId)}`);
     const data = await readApiResponse(response);
     if (!response.ok) throw new Error(data.detail || `Backend returned ${response.status}`);
 
@@ -1273,7 +1490,7 @@ if (uploadForm) {
 
     uploadStatus.textContent = "Uploading, chunking, and embedding document...";
     try {
-      const response = await fetch(`${API_BASE}/api/documents/upload`, {
+      const response = await apiFetch("/api/documents/upload", {
         method: "POST",
         body: formData
       });
@@ -1350,22 +1567,11 @@ function renderPracticeIdle() {
 }
 
 function loadFallbackPracticeQuestion(reason) {
-  practiceQuestions = [{
-    id: `client-fallback-${Date.now()}`,
-    type: "short_answer",
-    level: "Fallback - Review",
-    topic: currentPracticeTopic,
-    question: `No generated quiz was returned. Write a short explanation of what you know about "${currentPracticeTopic}", then submit it for source-based feedback.`,
-    choices: [],
-    correctAnswer: "A good answer should match the uploaded course material for this topic.",
-    expectedKeywords: currentPracticeTopic.toLowerCase().split(/\s+/).filter((word) => word.length > 2).slice(0, 5),
-    explanation: `Fallback question shown because practice generation failed: ${reason}`,
-    sourceIds: []
-  }];
-  questionIndex = 0;
-  renderQuestion();
+  renderPracticeIdle();
+  setText("#difficulty", "Chưa tạo được quiz");
+  setText("#quiz-question", "Không thể tạo câu hỏi đúng chủ đề từ tài liệu hiện tại.");
   const feedback = document.querySelector("#feedback");
-  feedback.textContent = `Practice generator returned an error, so a fallback review question is shown. ${reason}`;
+  feedback.textContent = `${reason} Hãy kiểm tra course, tài liệu và topic rồi thử lại.`;
   feedback.classList.remove("hidden");
 }
 
@@ -1388,7 +1594,7 @@ async function loadPracticeQuestions() {
   document.querySelector("#answers").innerHTML = "";
 
   try {
-    const response = await fetch(`${API_BASE}/api/practice/recommend`, {
+    const response = await apiFetch("/api/practice/recommend", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -1403,12 +1609,17 @@ async function loadPracticeQuestions() {
         questionType
       })
     });
-    const data = await response.json();
+    const data = await readApiResponse(response);
     if (!response.ok) throw new Error(data.detail || `Backend returned ${response.status}`);
 
     practiceQuestions = data.questions || [];
     questionIndex = 0;
-    if (!practiceQuestions.length) throw new Error("No practice questions returned");
+    if (!practiceQuestions.length) {
+      const message = data.generationMode === "generation_failed"
+        ? "Model chưa tạo được câu trắc nghiệm đúng định dạng. Hãy thử lại hoặc chọn Short answer."
+        : "Không tìm thấy nguồn phù hợp để tạo câu hỏi.";
+      throw new Error(message);
+    }
     renderQuestion();
     notify(`Practice loaded for ${data.topic}`);
   } catch (error) {
@@ -1419,6 +1630,7 @@ async function loadPracticeQuestions() {
 function renderQuestion() {
   currentQuestion = practiceQuestions[questionIndex];
   if (!currentQuestion) return;
+  questionStartedAt = Date.now();
 
   document.querySelector("#difficulty").textContent = `${currentQuestion.level.replace("\u00b7", "-")} - ${currentQuestion.type.replace("_", " ")}`;
   document.querySelector("#question-number").textContent = questionIndex + 1;
@@ -1438,12 +1650,12 @@ function renderQuestion() {
   } else {
     const textarea = document.createElement("textarea");
     textarea.className = "short-answer";
-    textarea.placeholder = "Write your answer in your own words...";
+    textarea.placeholder = "Nhập câu trả lời bằng lời của bạn...";
     textarea.rows = 4;
 
     const button = document.createElement("button");
     button.className = "primary";
-    button.textContent = "Submit answer";
+    button.textContent = "Gửi câu trả lời";
     button.addEventListener("click", () => submitPracticeAnswer(textarea.value, button));
 
     answers.appendChild(textarea);
@@ -1458,7 +1670,7 @@ function renderQuestion() {
 async function submitPracticeAnswer(answer, selectedButton) {
   answer = String(answer || "").trim();
   if (!answer) {
-    notify("Please enter an answer first");
+    notify("Hãy nhập câu trả lời trước");
     return;
   }
 
@@ -1466,7 +1678,7 @@ async function submitPracticeAnswer(answer, selectedButton) {
   allButtons.forEach((item) => item.disabled = true);
 
   try {
-    const response = await fetch(`${API_BASE}/api/practice/submit`, {
+    const response = await apiFetch("/api/practice/submit", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -1475,7 +1687,9 @@ async function submitPracticeAnswer(answer, selectedButton) {
         courseId: currentCourseId,
         course: currentPracticeCourse,
         documentId: currentPracticeDocumentId || null,
-        currentMastery
+        currentMastery,
+        hintsUsed: 0,
+        responseTimeSeconds: questionStartedAt ? Math.round((Date.now() - questionStartedAt) / 1000) : 0
       })
     });
     const result = await response.json();
@@ -1500,13 +1714,17 @@ async function submitPracticeAnswer(answer, selectedButton) {
       ? `<p><strong>Missing concepts:</strong> ${result.missingConcepts.map(escapeHtml).join(", ")}</p>`
       : "";
     const hint = result.hint ? `<p><strong>Hint:</strong> ${escapeHtml(result.hint)}</p>` : "";
+    const adaptive = result.adaptiveAction
+      ? `<p><strong>Next step:</strong> ${escapeHtml(result.adaptiveAction)} Review: ${escapeHtml(result.nextReview || "scheduled later")}.</p>`
+      : "";
     feedback.innerHTML = `
-      <p><strong>${result.correct ? "Correct" : "Needs review"} - Score ${Math.round((result.score || 0) * 100)}%</strong></p>
+      <p><strong>${result.correct ? "Correct" : "Needs review"} - Score ${Math.round((result.score || 0) * 100)}% - Mastery ${result.masteryChange >= 0 ? "+" : ""}${result.masteryChange || 0}</strong></p>
       <p>${escapeHtml(result.feedback)}</p>
       ${correctAnswer}
       ${missingConcepts}
       <p><strong>Explanation:</strong> ${escapeHtml(result.explanation)}</p>
       ${hint}
+      ${adaptive}
     `;
     feedback.classList.remove("hidden");
     document.querySelector("#next-question").classList.remove("hidden");

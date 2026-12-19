@@ -10,14 +10,15 @@ Backend dùng FastAPI để cung cấp các chức năng chính cho Personal AI 
 - Lưu vector vào ChromaDB.
 - Retrieve tài liệu bằng Chroma vector search.
 - Fallback về JSON/keyword retrieval nếu Chroma hoặc embedding chưa sẵn sàng.
-- Lưu chat history, quiz attempts, và topic mastery bằng SQLite.
+- Xác thực Google credential ở backend hoặc dùng teacher demo session.
+- Tách chat history, quiz attempts, topic mastery, learner profile và calendar theo từng người học.
 - Quản lý course riêng, mỗi course có tài liệu, chat, quiz, progress và study plan riêng.
 - Sinh adaptive practice theo tài liệu đã chọn, topic, độ khó, số câu, và loại câu.
 - Chấm multiple choice và short answer dựa trên tài liệu upload/RAG.
 - Theo dõi tiến độ học bằng Progress Monitor Agent dựa trên quiz history/topic mastery.
-- Tạo in-app weak-topic alerts và Study Plan động từ weak topics + mock LMS/calendar deadlines.
+- Tạo in-app weak-topic alerts và Study Plan từ weak topics, lịch ôn, thời lượng và ngày học của từng người.
 - Lưu lịch cá nhân của học sinh gồm exam/quiz/assignment/review để ưu tiên ôn tập môn sắp thi.
-- Thêm login/course start flow, giao diện Study Plan dạng Google Calendar, và Google Calendar OAuth/sync khi cấu hình đủ credentials.
+- Google Calendar OAuth có state, refresh token, incremental sync chống trùng, tạo/xóa event và disconnect.
 
 ## 1. Models Cần Pull
 
@@ -27,7 +28,7 @@ Chat model chính:
 ollama pull qwen2.5:1.5b
 ```
 
-Model so sánh:
+Model khuyên dùng cho Assessment Agent (quiz tiếng Việt ổn định hơn model 1.5B):
 
 ```powershell
 ollama pull gemma2:2b
@@ -61,15 +62,18 @@ Dependency quan trọng:
 ```text
 OLLAMA_BASE_URL=http://localhost:11434
 OLLAMA_MODEL=qwen2.5:1.5b
+OLLAMA_ASSESSMENT_MODEL=gemma2:2b
 OLLAMA_EMBED_MODEL=nomic-embed-text
 OLLAMA_NUM_PREDICT=700
 OLLAMA_NUM_CTX=2048
+OLLAMA_CHAT_TIMEOUT=180
 OLLAMA_EMBED_BATCH_SIZE=16
 CHROMA_DB_DIR=./data/chroma
 CHROMA_COLLECTION=course_materials
 GOOGLE_CLIENT_ID=
 GOOGLE_CLIENT_SECRET=
 GOOGLE_REDIRECT_URI=http://127.0.0.1:8000/api/auth/google/callback
+ENABLE_DEMO_LOGIN=true
 ```
 
 Với Google Sign-In ở frontend, tạo OAuth Client loại **Web application** trong Google Cloud và thêm JavaScript origin:
@@ -83,6 +87,14 @@ Có thể đổi chat model:
 ```powershell
 $env:OLLAMA_MODEL="gemma2:2b"
 ```
+
+Có thể dùng model riêng cho quiz để chat vẫn nhẹ và nhanh:
+
+```powershell
+$env:OLLAMA_ASSESSMENT_MODEL="gemma2:2b"
+```
+
+Nếu không khai báo `OLLAMA_ASSESSMENT_MODEL`, backend sẽ dùng chung `OLLAMA_MODEL`.
 
 ## 4. Chạy Backend
 
@@ -105,6 +117,15 @@ http://127.0.0.1:8000/health
 ```
 
 Nếu thấy `{"status":"ok"}` là backend đã sẵn sàng.
+
+Đo hiệu năng local từ 100 đến 2.000 người dùng ảo: xem [benchmark k6](../performance/README.md), có kịch bản riêng cho web/API, chat và sinh quiz.
+
+Chạy unit tests cho learner isolation, adaptive mastery và calendar upsert:
+
+```powershell
+cd D:\Project\Personal_AI_Tutoring_Tool\demo\backend
+.\.venv\Scripts\python -m unittest discover -s tests -v
+```
 
 Kiểm tra model/RAG:
 
@@ -142,11 +163,23 @@ Với textbook lớn, nên nhập keywords hẹp để giảm số trang cần i
 Embedding được xử lý theo batch nhỏ qua OLLAMA_EMBED_BATCH_SIZE để tránh request quá lớn sang Ollama.
 
 
-Chạy frontend:
+### Cách 1: chạy toàn bộ qua FastAPI (khuyên dùng khi demo)
+
+Sau khi backend ở mục 4 đã chạy, mở trực tiếp:
+
+```text
+http://127.0.0.1:8000
+```
+
+FastAPI serve cả giao diện và API nên không cần chạy thêm Node.js.
+
+### Cách 2: chạy frontend riêng ở cổng 3000
+
+Trong PowerShell, dùng `npm.cmd` để không bị lỗi Execution Policy chặn `npm.ps1`:
 
 ```powershell
 cd D:\Project\Personal_AI_Tutoring_Tool\demo
-npm start
+npm.cmd start
 ```
 
 Mở:
@@ -154,6 +187,8 @@ Mở:
 ```text
 http://localhost:3000
 ```
+
+Khi chạy theo cách này, backend ở `http://127.0.0.1:8000` vẫn phải đang hoạt động.
 
 Vào màn hình **Knowledge**, dùng form **Upload course material** để upload:
 
@@ -311,7 +346,7 @@ User asks question
 -> POST /api/chat
 -> sources.py embeds query
 -> ChromaDB retrieves top-k chunks
--> main.py builds prompt with SOURCES
+-> main.py combines SOURCES with learner profile, mastery, attempts, goal, and misconceptions
 -> ollama_client.py sends prompt to chat model
 -> answer + citations returned to frontend
 -> storage.py saves chat session/messages
@@ -328,7 +363,8 @@ User submits quiz answer
 -> POST /api/practice/submit
 -> multiple_choice is graded by correctAnswer
 -> short_answer is evaluated by LLM with source-grounded rubric
--> storage.py saves quiz attempt and updates topic mastery
+-> adaptive mastery update uses score, difficulty, attempts, hints, and response time
+-> storage.py saves confidence, streak, misconceptions, and next review date per learner
 
 Dashboard progress monitoring
 -> GET /api/progress/monitor
@@ -338,13 +374,20 @@ Dashboard progress monitoring
 
 Dynamic study planning
 -> GET /api/study-plan
--> progress.py combines weak topics with personal calendar + mock LMS/calendar deadlines
+-> progress.py combines weak topics, due reviews, learner availability, and real calendar deadlines
 -> frontend renders the prioritized weekly plan
 
 Personal calendar
 -> POST /api/calendar/events
 -> storage.py saves exam/quiz/assignment/review dates into SQLite
 -> Progress Monitor uses upcoming exams/deadlines when creating alerts
+
+Google Calendar
+-> OAuth state maps the callback to the signed-in learner
+-> access token is refreshed when needed
+-> syncToken imports only changed events and upserts by Google event ID
+-> POST /api/google/calendar/events creates a study event on Google
+-> deleting an imported Google event deletes it on both sides
 ```
 
 ## 11. Files Quan Trọng
@@ -356,7 +399,7 @@ backend/app/sources.py             # Chroma retrieval and fallback retrieval
 backend/app/main.py                # upload/chat/status APIs
 backend/app/ollama_client.py       # chat model and embedding model calls
 backend/app/assessment.py          # practice generation and answer evaluation
-backend/app/storage.py             # SQLite chat/quiz/mastery persistence
+backend/app/storage.py             # per-user auth/profile/chat/quiz/mastery/calendar persistence
 backend/app/progress.py            # progress monitor, weak-topic alerts, dynamic study plan
 backend/scripts/build_calculus_index.py # CLI index builder
 backend/data/chroma/               # Chroma persistent vector database
@@ -411,7 +454,7 @@ Practice hiện hỗ trợ:
 - `multiple_choice`: chấm bằng đáp án đúng.
 - `short_answer`: gọi AI evaluate bằng prompt riêng, dựa trên source material + rubric keywords.
 - `documentId`: giới hạn retrieval và assessment trong tài liệu được chọn.
-- adaptive level dựa trên mastery score:
+- adaptive level dựa trên mastery score; mastery confidence tăng theo evidence:
   - dưới 50: Foundation
   - 50-74: Apply
   - từ 75: Transfer
@@ -440,10 +483,16 @@ backend/data/tutorflow.sqlite
 Tables:
 
 ```text
-chat_sessions   # topic/course/title per chat
+users           # learner identity
+auth_sessions   # hashed browser session tokens
+learner_profiles # goal, explanation style, session length, study days
+chat_sessions   # topic/course/title per learner chat
 chat_messages   # user/assistant messages + metadata
-quiz_attempts   # question, answer, result, score
-topic_mastery   # mastery score per course/topic
+quiz_attempts   # question, answer, result, score per learner
+topic_mastery   # mastery, confidence, streak, misconceptions, next review
+calendar_events # local and synchronized Google events per learner
+google_calendar_credentials # OAuth token set per learner
+google_calendar_sync # incremental sync token per learner/calendar
 ```
 
 APIs:
@@ -460,8 +509,17 @@ GET /api/integrations/mock-deadlines
 GET /api/calendar/events
 POST /api/calendar/events
 GET /api/auth/google/login
+POST /api/auth/google/verify
+POST /api/auth/demo
+GET /api/auth/me
+POST /api/auth/logout
+GET /api/learner/profile
+PUT /api/learner/profile
 GET /api/google/calendar/status
+POST /api/google/calendar/connect
 POST /api/google/calendar/sync
+POST /api/google/calendar/events
+DELETE /api/google/calendar/disconnect
 ```
 
 ## 14. Progress Monitor / Planner / Mock Integration
@@ -484,7 +542,7 @@ GET /api/progress/monitor
 Study Planner hiện tạo kế hoạch học động:
 
 ```text
-weak topics + mock LMS/calendar deadlines
+weak topics + scheduled reviews + learner availability + real calendar deadlines
 -> prioritize lowest mastery first
 -> add upcoming assignments/quizzes
 -> render weekly plan in frontend Study Plan tab
@@ -510,12 +568,12 @@ Ví dụ:
   "topic": "Ohm's law",
   "title": "Midterm exam",
   "type": "exam",
-  "dueDate": "2026-09-03",
+  "dueDate": "2027-01-15",
   "source": "Personal calendar"
 }
 ```
 
-Mock LMS/calendar deadlines dùng cho demo:
+Mock LMS/calendar deadlines chỉ còn ở endpoint kiểm thử, không được trộn vào progress thật:
 
 ```text
 GET /api/integrations/mock-deadlines
@@ -523,7 +581,7 @@ GET /api/integrations/mock-deadlines
 
 Trong bản demo, học sinh có thể nhập lịch cá nhân trực tiếp từ Study Plan tab. Phần LMS/calendar vẫn có mock data để chứng minh workflow.
 
-Google Sign-In dùng Google Identity Services ở frontend. Backend cung cấp `GOOGLE_CLIENT_ID` cho trang login qua endpoint:
+Google Sign-In dùng Google Identity Services ở frontend. Backend xác minh ID token rồi cấp session riêng cho learner:
 
 ```text
 GET /api/auth/google/login
@@ -533,8 +591,11 @@ Google Calendar integration có OAuth callback và sync events:
 
 ```text
 GET /api/google/calendar/status
+POST /api/google/calendar/connect
 GET /api/auth/google/callback
 POST /api/google/calendar/sync
+POST /api/google/calendar/events
+DELETE /api/google/calendar/disconnect
 ```
 
 Để bật Google Calendar thật, enable Google Calendar API, tạo OAuth Client loại Web application, rồi set:
@@ -554,7 +615,7 @@ Authorized redirect URI:
 https://xxxx.trycloudflare.com/api/auth/google/callback
 ```
 
-Sau khi connect, bấm **Sync Google Calendar** trong Study Plan để import events vào SQLite và dùng trong alerts/study plan.
+Sau khi connect, bấm **Sync Google Calendar** để import event. Form Calendar có thể ghi event lên Google; xóa một Google event trong app cũng xóa event tương ứng trên Google.
 
 ## 15. Current Demo Scope And Future Work
 
@@ -570,17 +631,45 @@ Chưa làm đầy đủ so với bản mô tả production:
 
 ```text
 LMS integration OAuth
-Calendar integration
 Email/push notification
-Multi-user auth and role-based access
-Production encryption/scaling/uptime guarantees
+Role-based access cho teacher/admin
+Mã hóa OAuth token ở mức production, background sync và uptime guarantees
 ```
 
 Hướng tiếp theo hợp lý:
 
 ```text
-1. Tạo AI generate course/topic list từ uploaded documents.
-2. Chuyển Topic input thành dropdown theo tài liệu đã chọn.
-3. Thêm email/push/voice notification nếu cần demo proactive alert nâng cao.
-4. Cập nhật report/slides theo architecture hiện tại.
+1. Tạo concept graph tự động từ uploaded documents.
+2. Chuyển Topic input thành dropdown theo concept graph và prerequisite.
+3. Thêm Calendar Free/Busy để tự chọn giờ trống trước khi tạo study block.
+4. Thêm email/push notification và teacher dashboard.
+5. Cập nhật report/slides theo learner-model architecture hiện tại.
 ```
+
+K6
+đo performance: 
+cd D:\Project\Personal_AI_Tutoring_Tool\demo\backend
+$env:LEARNING_DB_PATH = "$PWD\data\performance\tutorflow.sqlite"
+.\.venv\Scripts\python -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --no-access-log
+
+Khi thấy Uvicorn running on http://127.0.0.1:8001, giữ terminal này mở
+cd D:\Project\Personal_AI_Tutoring_Tool
+$k6 = (Get-ChildItem .\.tools\k6 -Recurse -Filter k6.exe | Select-Object -First 1).FullName
+$script = ".\demo\performance\tutorflow.k6.js"
+
+& $k6 run -e MODE=web -e PORT=8001 -e SMOKE=1 $script
+Nếu thấy checks_succeeded: 100% và 7 out of 7, chạy tiếp đoạn dưới trong chính Terminal 2.
+Đo 2.000 người và xuất báo cáo HTML
+$run = Get-Date -Format "yyyyMMdd-HHmmss"
+$out = "$PWD\demo\performance\web-2000-$run"
+$env:K6_WEB_DASHBOARD = "true"
+$env:K6_WEB_DASHBOARD_PORT = "-1"
+$env:K6_WEB_DASHBOARD_PERIOD = "3s"
+$env:K6_WEB_DASHBOARD_EXPORT = "$out.html"
+
+& $k6 run -e MODE=web -e PORT=8001 -e USERS=2000 -e HOLD_SECONDS=120 "--summary-export=$out.json" $script
+
+
+Invoke-Item "$out.html"
+
+

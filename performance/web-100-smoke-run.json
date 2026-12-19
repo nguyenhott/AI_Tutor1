@@ -1,0 +1,247 @@
+{
+    "metrics": {
+        "http_req_duration": {
+            "min": 0.5229,
+            "med": 1793.6936,
+            "p(95)": 10000.10974,
+            "p(99)": 10000.460468,
+            "max": 10000.8035
+        },
+        "checks{phase:load}": {
+            "passes": 259,
+            "fails": 42,
+            "thresholds": {
+                "rate>0.99": true
+            },
+            "value": 0.8604651162790697
+        },
+        "checks": {
+            "passes": 259,
+            "fails": 42,
+            "value": 0.8604651162790697
+        },
+        "http_req_duration{phase:load,name:/app.js}": {
+            "min": 1.7886,
+            "med": 29.8411,
+            "p(95)": 9976.40712,
+            "p(99)": 9999.94343,
+            "max": 10000.1642,
+            "thresholds": {
+                "p(95)<1000": true
+            }
+        },
+        "http_req_duration{phase:load,name:/api/courses}": {
+            "max": 6225.4559,
+            "min": 2.6079,
+            "med": 1341.0853000000002,
+            "p(95)": 5789.647550000001,
+            "p(99)": 6182.7224750000005,
+            "thresholds": {
+                "p(95)<1000": true
+            }
+        },
+        "http_req_waiting": {
+            "min": 0.5229,
+            "med": 1248.3063,
+            "p(95)": 9993.8411,
+            "p(99)": 10000.426724,
+            "max": 10000.8035
+        },
+        "http_req_receiving": {
+            "min": 0,
+            "med": 10.9356,
+            "p(95)": 3693.37752,
+            "p(99)": 7503.236644,
+            "max": 8715.2726
+        },
+        "data_sent": {
+            "rate": 1080.3965050484444,
+            "count": 34561
+        },
+        "http_req_duration{phase:load,name:/styles.css}": {
+            "min": 1.251,
+            "med": 2914.73875,
+            "p(95)": 10000.36735,
+            "p(99)": 10000.452995000001,
+            "max": 10000.5035,
+            "thresholds": {
+                "p(95)<1000": true
+            }
+        },
+        "http_req_tls_handshaking": {
+            "min": 0,
+            "med": 0,
+            "p(95)": 0,
+            "p(99)": 0,
+            "max": 0
+        },
+        "http_reqs": {
+            "count": 305,
+            "rate": 9.534473367083578
+        },
+        "http_req_duration{phase:load,name:/}": {
+            "min": 2.0962,
+            "med": 4034.8736,
+            "p(95)": 10000.24702,
+            "p(99)": 10000.55726,
+            "max": 10000.8035,
+            "thresholds": {
+                "p(95)<1000": true
+            }
+        },
+        "http_req_failed{phase:load}": {
+            "passes": 42,
+            "fails": 262,
+            "thresholds": {
+                "rate<0.01": true,
+                "rate<0.10": true
+            },
+            "value": 0.13815789473684212
+        },
+        "http_req_blocked": {
+            "med": 0,
+            "p(95)": 0.9583200000000002,
+            "p(99)": 1.241543999999998,
+            "max": 1.6057,
+            "min": 0
+        },
+        "http_req_duration{phase:load,name:/api/documents}": {
+            "min": 1196.247,
+            "med": 2428.7321,
+            "p(95)": 6580.217379999997,
+            "p(99)": 7287.0928159999985,
+            "max": 7449.0104,
+            "thresholds": {
+                "p(95)<1000": true
+            }
+        },
+        "iteration_duration": {
+            "min": 3741.7031,
+            "med": 7823.1712,
+            "p(95)": 18897.56631,
+            "p(99)": 20304.144827999997,
+            "max": 21370.0401
+        },
+        "iterations": {
+            "count": 79,
+            "rate": 2.4695849049167298
+        },
+        "data_received": {
+            "count": 7539550,
+            "rate": 235690.6186058852
+        },
+        "http_req_duration{phase:load,name:/api/study-plan}": {
+            "min": 14.7216,
+            "med": 2448.4541,
+            "p(95)": 9485.133199999997,
+            "p(99)": 9931.057136,
+            "max": 10000.5704,
+            "thresholds": {
+                "p(95)<1000": true
+            }
+        },
+        "http_req_connecting": {
+            "min": 0,
+            "med": 0,
+            "p(95)": 0.8997000000000007,
+            "p(99)": 1.0448,
+            "max": 1.6057
+        },
+        "http_req_duration{expected_response:true}": {
+            "max": 9995.9459,
+            "min": 0.5229,
+            "med": 1288.7179,
+            "p(95)": 8801.184689999998,
+            "p(99)": 9994.251323999999
+        },
+        "vus": {
+            "value": 100,
+            "min": 3,
+            "max": 100
+        },
+        "http_req_failed": {
+            "passes": 42,
+            "fails": 263,
+            "value": 0.1377049180327869
+        },
+        "http_req_sending": {
+            "min": 0,
+            "med": 0,
+            "p(95)": 0,
+            "p(99)": 0.5220799999999999,
+            "max": 0.8008
+        },
+        "http_req_duration{phase:load,name:/api/progress/monitor}": {
+            "p(99)": 9307.990399999997,
+            "max": 9999.2873,
+            "min": 11.5011,
+            "med": 1495.9184,
+            "p(95)": 6685.395294999999,
+            "thresholds": {
+                "p(95)<1000": true
+            }
+        },
+        "vus_max": {
+            "value": 100,
+            "min": 100,
+            "max": 100
+        }
+    },
+    "root_group": {
+        "path": "",
+        "id": "d41d8cd98f00b204e9800998ecf8427e",
+        "groups": {},
+        "checks": {
+            "/ returned a valid response": {
+                "id": "6aba40164b01acb6a9108b28db34de85",
+                "passes": 60,
+                "fails": 13,
+                "name": "/ returned a valid response",
+                "path": "::/ returned a valid response"
+            },
+            "/app.js returned a valid response": {
+                "name": "/app.js returned a valid response",
+                "path": "::/app.js returned a valid response",
+                "id": "b44ab3cff765b7960cf7000959c3fbc6",
+                "passes": 61,
+                "fails": 4
+            },
+            "/styles.css returned a valid response": {
+                "path": "::/styles.css returned a valid response",
+                "id": "a62fd52ab9384875671d9245899a8c44",
+                "passes": 42,
+                "fails": 23,
+                "name": "/styles.css returned a valid response"
+            },
+            "/api/documents returned a valid response": {
+                "name": "/api/documents returned a valid response",
+                "path": "::/api/documents returned a valid response",
+                "id": "1ad772dc6fe072de3c8c1e775688c0d0",
+                "passes": 25,
+                "fails": 0
+            },
+            "/api/study-plan returned a valid response": {
+                "name": "/api/study-plan returned a valid response",
+                "path": "::/api/study-plan returned a valid response",
+                "id": "3f6ac3cba9d80442e66953408910b558",
+                "passes": 24,
+                "fails": 1
+            },
+            "/api/courses returned a valid response": {
+                "name": "/api/courses returned a valid response",
+                "path": "::/api/courses returned a valid response",
+                "id": "1c9651bd365637ff7aa39b621bb7303a",
+                "passes": 26,
+                "fails": 0
+            },
+            "/api/progress/monitor returned a valid response": {
+                "fails": 1,
+                "name": "/api/progress/monitor returned a valid response",
+                "path": "::/api/progress/monitor returned a valid response",
+                "id": "8087a97e527eb75d3eec32784bdb8534",
+                "passes": 21
+            }
+        },
+        "name": ""
+    }
+}

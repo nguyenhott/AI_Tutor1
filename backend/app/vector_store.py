@@ -6,6 +6,8 @@ from typing import Any
 
 import chromadb
 
+from app.material_metadata import effective_course, effective_course_id
+
 DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 CHROMA_DIR = Path(os.getenv("CHROMA_DB_DIR", str(DATA_DIR / "chroma")))
 COLLECTION_NAME = os.getenv("CHROMA_COLLECTION", "course_materials")
@@ -95,7 +97,8 @@ def query_chunks(
     if document_id:
         query_kwargs["where"] = {"documentId": document_id}
     elif course:
-        query_kwargs["where"] = {"course": course}
+        query_kwargs["n_results"] = min(collection.count(), max(top_k * 8, top_k))
+        query_kwargs["where"] = {"course": {"$in": [course, ""]}}
 
     result = collection.query(**query_kwargs)
 
@@ -106,13 +109,18 @@ def query_chunks(
 
     chunks: list[dict] = []
     for chunk_id, content, metadata, distance in zip(ids, documents, metadatas, distances):
+        metadata_course = effective_course(metadata.get("title"), metadata.get("course"))
+        if course and not document_id and metadata_course != course:
+            continue
         score = 1.0 - float(distance)
         chunks.append(
             {
                 "chunkId": chunk_id,
                 "documentId": metadata.get("documentId", ""),
-                "course": metadata.get("course", ""),
-                "courseId": metadata.get("courseId", ""),
+                "course": metadata_course,
+                "courseId": effective_course_id(
+                    metadata.get("title"), metadata.get("course"), metadata.get("courseId")
+                ),
                 "title": metadata.get("title", "Course Document"),
                 "sourcePath": metadata.get("sourcePath", ""),
                 "page": int(metadata.get("page", 0)),
@@ -120,7 +128,7 @@ def query_chunks(
                 "score": score,
             }
         )
-    return chunks
+    return chunks[:top_k]
 
 
 def list_documents(course: str | None = None) -> list[dict]:
@@ -131,15 +139,18 @@ def list_documents(course: str | None = None) -> list[dict]:
     raw = collection.get(include=["metadatas"])
     documents: dict[str, dict] = {}
     for metadata in raw.get("metadatas", []):
-        if course and metadata.get("course") != course:
+        metadata_course = effective_course(metadata.get("title"), metadata.get("course"))
+        if course and metadata_course != course:
             continue
         document_id = metadata.get("documentId") or "unknown"
         doc = documents.setdefault(
             document_id,
             {
                 "documentId": document_id,
-                "course": metadata.get("course") or "",
-                "courseId": metadata.get("courseId") or "",
+                "course": metadata_course,
+                "courseId": effective_course_id(
+                    metadata.get("title"), metadata.get("course"), metadata.get("courseId")
+                ),
                 "title": metadata.get("title") or "Course Document",
                 "sourcePath": metadata.get("sourcePath") or "",
                 "chunks": 0,

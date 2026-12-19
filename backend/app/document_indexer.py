@@ -4,12 +4,16 @@ import hashlib
 import json
 import os
 import re
+from copy import deepcopy
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import Lock
+from time import monotonic
 from typing import Awaitable, Callable
 
 from pypdf import PdfReader
 
-from app.vector_store import list_documents as list_chroma_documents
+from app.material_metadata import effective_course, effective_course_id
 from app.vector_store import delete_document as delete_chroma_document
 from app.vector_store import replace_document, status as chroma_status
 
@@ -18,6 +22,8 @@ UPLOAD_DIR = Path(__file__).resolve().parents[1] / "uploads"
 DEFAULT_INDEX_PATH = DATA_DIR / "rag_index.json"
 LEGACY_INDEX_PATH = DATA_DIR / "calculus_chunks.json"
 INDEX_PATH = Path(os.getenv("RAG_INDEX_PATH", str(DEFAULT_INDEX_PATH)))
+_catalog_lock = Lock()
+_catalog_cache = None
 
 Embedder = Callable[[list[str]], Awaitable[list[list[float]]]]
 
@@ -120,7 +126,14 @@ def load_index() -> dict:
 
 def save_index(index: dict) -> None:
     INDEX_PATH.parent.mkdir(parents=True, exist_ok=True)
-    INDEX_PATH.write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
+    # Readers in another request or process must see a complete JSON snapshot.
+    with NamedTemporaryFile(dir=INDEX_PATH.parent, delete=False) as tmp:
+        tmp_path = Path(tmp.name)
+    try:
+        tmp_path.write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_path.replace(INDEX_PATH)
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 def extract_pages(file_path: Path) -> tuple[list[dict], list[dict]]:
@@ -150,17 +163,14 @@ def extract_pdf_pages(file_path: Path) -> tuple[list[dict], list[dict]]:
     return pages, skipped
 
 
-def list_documents(course: str | None = None) -> list[dict]:
-    chroma_documents = list_chroma_documents(course=course)
-    index = load_index()
+def _summarize_documents(chunks: list[dict], chroma_documents: list[dict]) -> list[dict]:
     documents: dict[str, dict] = {
-        chroma_doc["documentId"]: chroma_doc for chroma_doc in chroma_documents
+        doc["documentId"]: dict(doc) for doc in chroma_documents
     }
     chroma_document_ids = set(documents)
 
-    for chunk in index.get("chunks", []):
-        if course and chunk.get("course") != course:
-            continue
+    for chunk in chunks:
+        chunk_course = effective_course(chunk.get("title"), chunk.get("course"))
         document_id = chunk.get("documentId") or "unknown"
         if document_id in chroma_document_ids:
             continue
@@ -168,8 +178,10 @@ def list_documents(course: str | None = None) -> list[dict]:
             document_id,
             {
                 "documentId": document_id,
-                "course": chunk.get("course") or "",
-                "courseId": chunk.get("courseId") or "",
+                "course": chunk_course,
+                "courseId": effective_course_id(
+                    chunk.get("title"), chunk.get("course"), chunk.get("courseId")
+                ),
                 "title": chunk.get("title") or "Course Document",
                 "sourcePath": chunk.get("sourcePath") or "",
                 "chunks": 0,
@@ -194,6 +206,55 @@ def list_documents(course: str | None = None) -> list[dict]:
     return sorted(result, key=lambda item: item["title"])
 
 
+def _index_signature():
+    for path in (INDEX_PATH, LEGACY_INDEX_PATH):
+        try:
+            stat = path.stat()
+        except FileNotFoundError:
+            continue
+        return path, stat.st_mtime_ns, stat.st_size, stat.st_ino
+    return None
+
+
+def _invalidate_catalog() -> None:
+    global _catalog_cache
+    with _catalog_lock:
+        _catalog_cache = None
+
+
+def rag_status(course: str | None = None) -> dict:
+    global _catalog_cache
+    # Share only material metadata, never embeddings or learner-specific responses.
+    with _catalog_lock:
+        signature = _index_signature()
+        if _catalog_cache is None or _catalog_cache[0] != signature or monotonic() >= _catalog_cache[1]:
+            index = load_index()
+            chunks = index["chunks"]
+            chroma = chroma_status()
+            vectors = chroma["vectors"]
+            embedded = sum(1 for chunk in chunks if chunk.get("embedding"))
+            snapshot = {
+                "indexPath": str(INDEX_PATH),
+                "indexedChunks": vectors or len(chunks),
+                "embeddedChunks": vectors or embedded,
+                "embeddingModel": index.get("embeddingModel"),
+                "retrievalMode": "chroma" if vectors else ("embedding-json" if embedded else "lexical-fallback"),
+                "usingFallbackSources": not (vectors or chunks),
+                "vectorStore": chroma,
+                "documents": _summarize_documents(chunks, chroma["documents"]),
+            }
+            _catalog_cache = signature, monotonic() + 60, snapshot
+        snapshot = _catalog_cache[2]
+    result = deepcopy(snapshot)
+    if course:
+        result["documents"] = [doc for doc in result["documents"] if doc["course"] == course]
+    return result
+
+
+def list_documents(course: str | None = None) -> list[dict]:
+    return rag_status(course)["documents"]
+
+
 def delete_document(document_id: str, delete_file: bool = True) -> dict:
     index = load_index()
     chunks = index.get("chunks", [])
@@ -203,7 +264,10 @@ def delete_document(document_id: str, delete_file: bool = True) -> dict:
     index["chunks"] = kept_chunks
     save_index(index)
 
-    vector_store = delete_chroma_document(document_id)
+    try:
+        vector_store = delete_chroma_document(document_id)
+    finally:
+        _invalidate_catalog()
     deleted_files: list[str] = []
 
     if delete_file:
@@ -302,7 +366,10 @@ async def index_document_file(
 
     vector_store = None
     if chunks and any(chunk.get("embedding") for chunk in chunks):
-        vector_store = replace_document(document_id, chunks, embedding_model)
+        try:
+            vector_store = replace_document(document_id, chunks, embedding_model)
+        finally:
+            _invalidate_catalog()
 
     return {
         "documentId": document_id,

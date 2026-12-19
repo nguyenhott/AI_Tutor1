@@ -28,7 +28,7 @@
       </div>
       <div class="profile">
         <div class="avatar">VT</div>
-        <div><strong>Vuong Thuan</strong><small>Computer Science</small></div>
+        <div><strong id="sidebar-user-name">Student</strong><small id="sidebar-user-email">Personal workspace</small></div>
       </div>
     </aside>
 
@@ -51,6 +51,7 @@
         </nav>
         <div class="top-actions">
           <span class="user-chip hidden" id="user-chip"></span>
+          <button class="icon-button hidden" id="logout" title="Sign out">Sign out</button>
           <button class="icon-button" id="reset-demo" title="Reset workspace">Reset</button>
           <button class="notification" id="notification-count" aria-label="Notifications">0</button>
         </div>
@@ -130,6 +131,38 @@
               <strong id="hub-alert-title">No weak topic detected yet</strong>
               <small id="hub-alert-message">Complete a practice quiz to let the Progress Monitor suggest what to study next.</small>
             </div>
+            <form class="learner-profile-form" id="learner-profile-form">
+              <div class="panel-heading compact-heading"><div><p class="eyebrow">LEARNER PROFILE</p><h3>Personalization preferences</h3></div></div>
+              <label>
+                Learning goal
+                <input id="learner-goal" type="text" placeholder="e.g. Prepare for the C programming final">
+              </label>
+              <div class="profile-field-grid">
+                <label>
+                  Explanation style
+                  <select id="explanation-style">
+                    <option value="step_by_step">Step by step</option>
+                    <option value="concise">Concise</option>
+                    <option value="example_first">Example first</option>
+                    <option value="socratic">Guided questions</option>
+                  </select>
+                </label>
+                <label>
+                  Minutes per session
+                  <input id="daily-minutes" type="number" min="15" max="240" step="5" value="45">
+                </label>
+                <label>
+                  Study days
+                  <select id="study-days">
+                    <option value="weekdays">Weekdays</option>
+                    <option value="daily">Every day</option>
+                    <option value="weekends">Weekends</option>
+                  </select>
+                </label>
+              </div>
+              <button class="secondary" type="submit">Save learning profile</button>
+              <small id="learner-profile-status">Tutor explanations, quiz difficulty, and study plan use these preferences.</small>
+            </form>
             <div id="hub-activity-list">
               <div class="task"><span class="date">NOW<br><small></small></span><div><strong>Pick a course</strong><small>AI Tutor will start with the selected context.</small></div></div>
             </div>
@@ -354,6 +387,18 @@
                 Due date
                 <input id="calendar-date" type="date" required>
               </label>
+              <label>
+                Start time
+                <input id="calendar-start" type="datetime-local">
+              </label>
+              <label>
+                End time
+                <input id="calendar-end" type="datetime-local">
+              </label>
+              <label class="calendar-toggle">
+                <input id="calendar-google" type="checkbox">
+                Also add to Google Calendar
+              </label>
               <button class="secondary full" type="submit">Add to calendar</button>
               <small id="calendar-status">Add your schedule so alerts and study plan can prioritize upcoming exams.</small>
             </form>
@@ -362,6 +407,7 @@
               <small id="google-calendar-status">Connect requires Google Cloud OAuth credentials.</small>
               <button class="secondary full" id="connect-google-calendar" type="button">Connect Google Calendar</button>
               <button class="secondary full" id="sync-google-calendar" type="button">Sync Google Calendar</button>
+              <button class="text-button full" id="disconnect-google-calendar" type="button">Disconnect</button>
             </div>
             <div class="calendar-source-block" id="calendar-events">
               <strong>No personal calendar yet</strong>
@@ -370,8 +416,8 @@
           </aside>
           <section class="calendar-main">
             <header class="calendar-toolbar">
-              <button class="calendar-today" type="button">Today</button>
-              <div class="calendar-nav-buttons"><button type="button">‹</button><button type="button">›</button></div>
+              <button class="calendar-today" id="calendar-today" type="button">Today</button>
+              <div class="calendar-nav-buttons"><button id="calendar-previous" type="button" aria-label="Previous week">‹</button><button id="calendar-next" type="button" aria-label="Next week">›</button></div>
               <h2 id="calendar-range-title">October 2026</h2>
               <div class="calendar-mode">Week</div>
             </header>
